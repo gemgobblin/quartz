@@ -360,6 +360,8 @@ html.pixel #undo-pill button{border:2px solid var(--ink)}
 .q-lbl{font-weight:800;font-size:13px;color:var(--teal-d);text-transform:uppercase;letter-spacing:.05em}
 .q-empty .btn{margin-left:8px}
 
+.tag.rem{background:rgba(106,90,205,.12);color:var(--teal-d)}
+
 </style>
 </head>
 <body>
@@ -473,7 +475,7 @@ function merge(a, b, cols = COLS, mk = blank){
 }
 
 /* ---------------- Google: sign-in, Drive sync, Calendar ---------------- */
-const SCOPES = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/calendar';
+const SCOPES = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks';
 const G = {token:null, exp:0};
 try { Object.assign(G, JSON.parse(localStorage.getItem('cc-gtoken') || '{}')); } catch (e) {}
 let gWanted = localStorage.getItem('cc-gconnected') === '1';
@@ -1295,8 +1297,8 @@ V.settings = () => {
       <label class="f">OAuth Client ID</label><input data-m="settings:clientId" value="${esc(st.clientId || '')}" placeholder="xxxx.apps.googleusercontent.com">
       <div class="btns"><button class="btn p" data-a="gconnect">Connect Google</button></div>
       <details style="margin-top:12px"><summary class="small" style="cursor:pointer;font-weight:700">How to set this up (about 5 minutes — same project as Citrine works)</summary>
-      <ol class="setup"><li>Open <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noopener">Google Cloud Console → APIs & Services → Library</a>. Enable <b>Google Drive API</b> and <b>Google Calendar API</b>.</li>
-      <li>Go to <b>OAuth consent screen → Data access</b> and add the scopes <code>…/auth/drive.appdata</code> and <code>…/auth/calendar</code>. Make sure your Google account is listed under <b>Test users</b>.</li>
+      <ol class="setup"><li>Open <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noopener">Google Cloud Console → APIs & Services → Library</a>. Enable <b>Google Drive API</b>, <b>Google Calendar API</b> and <b>Google Tasks API</b>.</li>
+      <li>Go to <b>OAuth consent screen → Data access</b> and add the scopes <code>…/auth/drive.appdata</code>, <code>…/auth/calendar</code> and <code>…/auth/tasks</code>. Make sure your Google account is listed under <b>Test users</b>.</li>
       <li>Go to <b>Credentials</b>, open your Web OAuth client (or create one), and under <b>Authorized JavaScript origins</b> add: <code>${esc(location.origin)}</code></li>
       <li>Copy the <b>Client ID</b>, paste it above, and tap Connect Google. Do this once on each device.</li></ol></details>`}
   </div>`;
@@ -4305,6 +4307,143 @@ const _settingsQ = V.settings;
 V.settings = a => { const h = _settingsQ(a), card = `<div class="card"><label class="inline"><input type="checkbox" data-change="queuePromptT" ${meta('settings').queuePrompt === false ? '' : 'checked'} style="width:auto"> <span><b>📋 Offer the next project when a spot opens</b><br><span class="small muted">When a Current project finishes, Quartz offers #1 from Next in Line. When Next in Line runs empty, it offers #1 from Someday.</span></span></label></div>`;
   return h.includes('<h3>🎨 Appearance</h3>') ? h.replace('<div class="card"><h3>🎨 Appearance</h3>', card + '<div class="card"><h3>🎨 Appearance</h3>') : h + card; };
 C.queuePromptT = el => { setMeta('settings', {queuePrompt:el.checked}); toast(el.checked ? 'Queue prompts on' : 'Queue prompts off'); };
+
+/* ======================= GOOGLE TASKS REMINDERS (date-only, no time) ======================= */
+const TAPI = 'https://tasks.googleapis.com/tasks/v1';
+const tSet = () => meta('settings');
+const tOn = () => tSet().tasksOn !== false;
+const tAuto = () => tSet().tasksAuto !== false;
+/* which day (if any) a record should be reminded on */
+function remindDate(r, col){
+  if (!r || r.del || r.done || r.remindOff) return null;
+  if (r.remind) return r.remind;
+  if (!tAuto()) return null;
+  if (col === 'refs' && (r.kind === 'waiting' || r.kind === 'tickler') && r.date) return String(r.date).slice(0, 10);
+  if (col === 'actions' && r.due) return String(r.due).slice(0, 10);
+  return null;
+}
+function remindTitle(r, col){
+  if (col === 'refs' && r.kind === 'waiting') return `Follow up: ${r.text}${r.who ? ' — ' + r.who : ''}`;
+  if (col === 'actions' && r.ctx === 'discuss') return `Discuss${r.who ? ' with ' + r.who : ''}: ${r.text}`;
+  return r.text + (r.who && col === 'actions' ? ' — with ' + r.who : '');
+}
+const tMark = (col, id) => `[quartz:${col}:${id}]`;
+const T_RX = /\[quartz:(actions|refs):([\w-]+)\]/;
+function tNotes(r, col){ const p = r.projectId && get('projects', r.projectId);
+  return [p ? 'Project: ' + p.name : '', r.notes && !/^https?:/.test(r.notes) ? String(r.notes).slice(0, 300) : '', 'Open Quartz: ' + location.origin + location.pathname + (col === 'refs' ? '#list/' + r.kind : '#actions'), tMark(col, r.id)].filter(Boolean).join('\n'); }
+const tDue = d => d + 'T00:00:00.000Z';
+
+let TSYNC = false, TSTATE = {ok:false, err:'', at:0};
+async function tListId(){
+  let id = tSet().tasksList; if (id) return id;
+  const r = await gfetch(`${TAPI}/users/@me/lists?maxResults=100`);
+  let l = (r.items || []).find(x => x.title === 'Quartz');
+  if (!l) l = await gfetch(`${TAPI}/users/@me/lists`, {method:'POST', body:JSON.stringify({title:'Quartz'})});
+  setMeta('settings', {tasksList:l.id}); return l.id;
+}
+async function tAll(lid){ const out = []; let pt = '';
+  do { const r = await gfetch(`${TAPI}/lists/${lid}/tasks?showCompleted=true&showHidden=true&maxResults=100${pt ? '&pageToken=' + pt : ''}`); out.push(...(r.items || [])); pt = r.nextPageToken || ''; } while (pt);
+  return out; }
+async function syncTasks(){
+  if (TSYNC || !gWanted || !gReady() || !tOn()) return; TSYNC = true;
+  try { if (typeof ACT !== 'undefined') ACT.at = 0;
+    let lid = await tListId(), tasks;
+    try { tasks = await tAll(lid); } catch (e) { if (e.status !== 404) throw e; setMeta('settings', {tasksList:null}); lid = await tListId(); tasks = await tAll(lid); }
+    const have = new Map(); let changed = false;
+    for (const t of tasks) { const m = (t.notes || '').match(T_RX); if (!m) continue; const k = m[1] + ':' + m[2];
+      if (have.has(k)) { await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'DELETE'}); continue; } have.set(k, t); }
+    /* 1. pull: done or moved in Google */
+    for (const [k, t] of have) { const [col, id] = k.split(':'), r = get(col, id); if (!r || r.del) continue;
+      const fresh = t.updated > (r.tsync || '');
+      if (!fresh) continue;
+      if (t.status === 'completed' && !r.done) { upd(col, id, {done:true, doneAt:now(), tsync:t.updated}); changed = true; continue; }
+      const td = (t.due || '').slice(0, 10);
+      if (td && r.gdue && td !== r.gdue && !r.done) { upd(col, id, {remind:td, remindOff:false, gdue:td, tsync:t.updated}); changed = true; }
+    }
+    /* 2. push */
+    for (const col of ['actions', 'refs']) for (const r0 of live(col)) {
+      const r = get(col, r0.id), d = remindDate(r, col), k = col + ':' + r.id, t = have.get(k); have.delete(k);
+      if (d) {
+        const title = remindTitle(r, col);
+        if (!t) {
+          if (r.gdue) { upd(col, r.id, r.remind ? {remind:null, gdue:null, remindOff:true} : {remindOff:true, gdue:null}); changed = true; continue; } /* deleted in Google → respect it */
+          const n = await gfetch(`${TAPI}/lists/${lid}/tasks`, {method:'POST', body:JSON.stringify({title, notes:tNotes(r, col), due:tDue(d)})});
+          upd(col, r.id, {gdue:d, tsync:n.updated});
+        } else if (t.title !== title || (t.due || '').slice(0, 10) !== d || t.status === 'completed') {
+          const n = await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'PATCH', body:JSON.stringify({title, due:tDue(d), status:'needsAction', completed:null})});
+          upd(col, r.id, {gdue:d, tsync:n.updated});
+        }
+      } else if (t) {
+        if (r.done) { if (t.status !== 'completed') { const n = await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'PATCH', body:JSON.stringify({status:'completed'})}); upd(col, r.id, {tsync:n.updated}); } }
+        else { await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'DELETE'}); if (r.gdue) upd(col, r.id, {gdue:null}); }
+      }
+    }
+    /* 3. tasks whose Quartz item was deleted */
+    for (const [k, t] of have) { const [col, id] = k.split(':'), r = rawRec(col, id); if (!r || r.del) await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'DELETE'}); }
+    TSTATE = {ok:true, err:'', at:now()}; if (tSet().tasksErr) setMeta('settings', {tasksErr:''});
+    if (changed) render(); else if (route().v === 'settings') paintTasksCard();
+  } catch (e) {
+    if (e instanceof NeedAuth) return;
+    const m = String(e.message || e), err = /insufficient|scope|PERMISSION_DENIED.*auth/i.test(m) && !/has not been used|disabled|SERVICE_DISABLED|accessNotConfigured/i.test(m) ? 'scope' : /has not been used|disabled|SERVICE_DISABLED|accessNotConfigured/i.test(m) ? 'api' : 'other';
+    TSTATE = {ok:false, err:err === 'other' ? m.slice(0, 160) : err, at:now()}; if (tSet().tasksErr !== err) setMeta('settings', {tasksErr:err});
+    if (route().v === 'settings') paintTasksCard();
+  } finally { TSYNC = false; }
+}
+const _syncT = sync; sync = async function(){ await _syncT.apply(this, arguments); syncTasks(); };
+
+/* ---------- 📌 buttons & tags on rows ---------- */
+const remTag = (r, col) => { const d = remindDate(r, col); return d ? `<span class="tag rem" title="Google Tasks reminder">📌 ${fmtD(d)}</span> ` : ''; };
+const _actionRowT = actionRow;
+actionRow = function(a, showCtx){ return _actionRowT(a, showCtx).replace('<div class="meta">', `<div class="meta">${remTag(a, 'actions')}`)
+  .replace(`<button class="icon-btn" data-a="editAction" data-id="${a.id}">`, `${a.done ? '' : `<button class="icon-btn" data-a="remSheet" data-c="actions" data-id="${a.id}" title="Remind me on a day (Google Tasks)">${remindDate(a, 'actions') ? '📌' : '🔔'}</button>`}<button class="icon-btn" data-a="editAction" data-id="${a.id}">`); };
+const _refRowT = refRow;
+refRow = function(r){ let h = _refRowT(r); if (!['waiting', 'tickler', 'read', 'goal', 'someday'].includes(r.kind)) return h;
+  return h.replace('<div class="meta">', `<div class="meta">${remTag(r, 'refs')}`)
+    .replace(`<button class="icon-btn" data-a="editRef" data-id="${r.id}">`, `${r.done ? '' : `<button class="icon-btn" data-a="remSheet" data-c="refs" data-id="${r.id}" title="Remind me on a day (Google Tasks)">${remindDate(r, 'refs') ? '📌' : '🔔'}</button>`}<button class="icon-btn" data-a="editRef" data-id="${r.id}">`); };
+
+function remSheet(col, id){
+  const r = get(col, id), d = remindDate(r, col), t = new Date(), dow = t.getDay();
+  const opts = [['Today', ymd(t)], ['Tomorrow', ymd(addDays(t, 1))], ['This weekend', ymd(addDays(t, dow === 6 ? 0 : dow === 0 ? 0 : 6 - dow))], ['Next week', ymd(addDays(t, ((8 - dow) % 7) || 7))], ['In 2 weeks', ymd(addDays(t, 14))], ['In a month', ymd(addDays(t, 30))]];
+  const conn = gWanted && tOn();
+  sheet(`<h2>🔔 Remind me</h2><div class="sub" style="margin-bottom:10px">${esc(remindTitle(r, col))}</div>
+    ${conn ? '' : `<div class="banner warn small">${!gWanted ? 'Connect Google in Settings to get these as Google Tasks reminders on your phone. The date still shows here in Quartz.' : 'Google Tasks reminders are turned off in Settings. The date still shows here in Quartz.'}</div>`}
+    <div class="chips">${opts.filter((o, i) => i < 2 || o[1] !== ymd(t)).map(([l, v]) => `<button class="chip ${d === v ? 'on' : ''}" data-a="remSet" data-c="${col}" data-id="${id}" data-d="${v}">${l}${fmtD(v) !== l ? `<small class="muted"> ${fmtD(v)}</small>` : ''}</button>`).join('')}</div>
+    <label class="f">Or pick a day</label><div class="inline"><input type="date" id="rem-d" value="${d || ''}" style="width:auto"><button class="btn p" data-a="remSet" data-c="${col}" data-id="${id}">Set</button></div>
+    <div class="sub small" style="margin-top:10px">It goes to the “Quartz” list in Google Tasks and shows on that day in Google Calendar — no time slot blocked. Check it off in either place.</div>
+    <div class="btns">${d ? `<button class="btn ghost" data-a="remClear" data-c="${col}" data-id="${id}">Remove reminder</button>` : ''}<button class="btn ghost" data-a="closeSheet">Close</button></div>`);
+}
+Object.assign(A, {
+  remSheet: el => remSheet(el.dataset.c, el.dataset.id),
+  remSet: el => { const d = el.dataset.d || val('rem-d'); if (!d) return toast('Pick a day'); upd(el.dataset.c, el.dataset.id, {remind:d, remindOff:false}); closeSheet(); toast(`📌 Reminder set for ${fmtD(d)}`); render(); schedulePush(); },
+  remClear: el => { const r = get(el.dataset.c, el.dataset.id); upd(el.dataset.c, r.id, {remind:null, remindOff:true}); closeSheet(); toast('Reminder removed'); render(); schedulePush(); },
+  tasksSyncNow: async () => { if (!gReady()) { try { await gAuth(); } catch (e) { return toast(e.message); } } await syncTasks(); toast(TSTATE.ok ? '✓ Google Tasks up to date' : 'Couldn’t reach Google Tasks — see Settings'); render(); },
+});
+Object.assign(UNDO_NAMES, {remSet:'Set reminder', remClear:'Remove reminder'});
+
+/* ---------- Settings card ---------- */
+function tasksCard(){
+  const st = tSet(), err = st.tasksErr || (TSTATE.err && TSTATE.err !== 'scope' && TSTATE.err !== 'api' ? 'other' : '');
+  let status = '';
+  if (!gWanted) status = `<div class="small muted">Connect Google above to turn this on.</div>`;
+  else if (!tOn()) status = '';
+  else if (err === 'scope') status = `<div class="banner warn small">Quartz needs permission for Google Tasks. Tap <b>Reconnect Google</b> and allow access. <button class="btn s p" data-a="gconnect">Reconnect Google</button></div>`;
+  else if (err === 'api') status = `<div class="banner warn small">Turn on the <b>Google Tasks API</b> in <a href="https://console.cloud.google.com/apis/library/tasks.googleapis.com" target="_blank" rel="noopener">Google Cloud Console</a> (same project as before), wait a minute, then tap Sync now.</div>`;
+  else if (err === 'other') status = `<div class="banner warn small">Google Tasks error: ${esc(TSTATE.err || 'try Sync now')}</div>`;
+  else status = `<div class="small" style="color:var(--ok,#2e9e6b)">✓ ${TSTATE.ok ? 'Synced with' : 'Using'} the <b>Quartz</b> list in Google Tasks${TSTATE.at ? ' · ' + new Date(TSTATE.at).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : ''}</div>`;
+  return `<div class="card" id="tasks-card"><h3>📌 Reminders in Google Tasks</h3>
+    <div class="sub">For things with a day but no set time. They land in a “Quartz” list in Google Tasks and show on that day in Google Calendar, without blocking time. Install the Google Tasks app on your phone and allow notifications to get pinged. Checking one off in Google checks it off here too.</div>
+    <label class="inline" style="margin:8px 0"><input type="checkbox" data-change="tasksOnT" ${tOn() ? 'checked' : ''} style="width:auto"> Send reminders to Google Tasks</label>
+    <label class="inline" style="margin:0 0 8px"><input type="checkbox" data-change="tasksAutoT" ${tAuto() ? 'checked' : ''} style="width:auto"> Automatically remind me of follow-up dates (Waiting For, To Discuss, Tickler)</label>
+    ${status}<div class="btns"><button class="btn s" data-a="tasksSyncNow">Sync now</button></div>
+    <div class="small muted">Tap 🔔 on any next action or list item to pick a day. Google only lets apps set the day, not a time — use a calendar event when the time matters.</div></div>`;
+}
+function paintTasksCard(){ const c = $('#tasks-card'); if (c) { c.outerHTML = tasksCard(); pixelize($('#tasks-card')); } }
+const _settingsT = V.settings;
+V.settings = a => { const h = _settingsT(a); const i = h.indexOf('<div class="card"><h3>💾 Backup</h3>'); return i >= 0 ? h.slice(0, i) + tasksCard() + h.slice(i) : h + tasksCard(); };
+Object.assign(C, {
+  tasksOnT: el => { setMeta('settings', {tasksOn:el.checked}); paintTasksCard(); if (el.checked) syncTasks(); },
+  tasksAutoT: el => { setMeta('settings', {tasksAuto:el.checked}); render(); schedulePush(); },
+});
 
 /* ---------------- boot ---------------- */
 if (meta('settings').clientId) loadGis().catch(() => {});

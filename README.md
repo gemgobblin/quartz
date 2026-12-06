@@ -82,6 +82,14 @@ Your daily review on one screen, built around the rule that if you can't see it,
   - **Tick several projects → 🧩 Group selected into…** to put them in a brand-new parent project (e.g. "Christmas") or an existing one.
   - On a phone, the **⋯** menus do the same moves. On a project page, use **🧩 Make sub-project of…** and the **⇅** button on each sub-project.
 
+### 📌 Reminders in Google Tasks
+- For things with a day but no set time. Tap **🔔** on any next action, Waiting For or Tickler item and pick a day (Today, Tomorrow, Next week, or any date).
+- They go to a **"Quartz" list in Google Tasks** and show on that day in Google Calendar, without blocking time. Install the Google Tasks app on your phone and allow notifications to get pinged.
+- Follow-up dates on Waiting For, To Discuss and Tickler items are sent automatically (you can turn this off in Settings → 📌 Reminders in Google Tasks).
+- **Two-way:** check one off in Google and it's checked off in Quartz; move its day in Google and Quartz updates; delete it in Google and Quartz won't re-add it.
+- Google only lets apps set the **day**, not a time. Use a calendar event when the time matters.
+- **Upgrading from an earlier version:** enable the Google Tasks API, add the `…/auth/tasks` scope, then tap **Reconnect Google** in Settings on each device (your teammate too).
+
 ### 🔁 Routines & Responsibilities
 - Daily (morning, day or evening), weekly, monthly, quarterly, semi-annual and yearly.
 - Color-coded by category, with **streaks 🔥** and a 30-day completion rate.
@@ -160,11 +168,12 @@ You need a GitHub account and a Google account.
 
 ### 2. Set up Google (Cloud Console)
 Use an existing Google Cloud project (the Citrine one works) or create one at [console.cloud.google.com](https://console.cloud.google.com).
-1. **APIs & Services → Library**: enable the **Google Drive API** and the **Google Calendar API**.
+1. **APIs & Services → Library**: enable the **Google Drive API**, the **Google Calendar API** and the **Google Tasks API**.
 2. **Google Auth Platform → Data access** (on older screens: "OAuth consent screen"): add these scopes:
    - `https://www.googleapis.com/auth/drive.appdata`, for syncing your Quartz data privately
    - `https://www.googleapis.com/auth/drive.file`, for Library uploads, only to files Quartz creates
    - `https://www.googleapis.com/auth/calendar`, for events, categories and the Routines calendar
+   - `https://www.googleapis.com/auth/tasks`, for day reminders in Google Tasks
 3. **Audience**: add your Google account as a **Test user**.
 4. **Clients / Credentials**: create or open a **Web application** OAuth client. Under **Authorized JavaScript origins**, add `https://YOUR-USERNAME.github.io`, with no path and no trailing slash. Copy the **Client ID**.
 
@@ -216,6 +225,7 @@ Upload a new `index.html` to the same repository, replacing the old one. Your da
 ---
 
 ## 🛠️ Troubleshooting
+- **"Quartz needs permission for Google Tasks"**: tap Reconnect Google in Settings and allow access. **"Turn on the Google Tasks API"**: enable it in Cloud Console → APIs & Services → Library, wait a minute, then tap Sync now.
 
 | What you see | What to do |
 |---|---|
