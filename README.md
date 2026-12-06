@@ -90,6 +90,14 @@ Your daily review on one screen, built around the rule that if you can't see it,
 - Google only lets apps set the **day**, not a time. Use a calendar event when the time matters.
 - **Upgrading from an earlier version:** enable the Google Tasks API, add the `…/auth/tasks` scope, then tap **Reconnect Google** in Settings on each device (your teammate too).
 
+### 🔁 Routine reminders without a crowded calendar
+- Each routine has a **Reminder** setting:
+  - **📌 Google Tasks** (the default): a checkbox in Google Tasks and Google Calendar on each day it's due, with no time slot. Daily routines are added 3 days ahead, others about a week ahead, and Quartz tops them up every time it syncs.
+  - **⏰ Exact-time alert**: a calendar event on your Routines calendar that pings you at the reminder time.
+  - **No reminder**: tracked in Quartz only.
+- Tick a routine in Google Tasks and it's ticked in Quartz (streaks included), and the other way round.
+- **Already have routines on your calendar?** The Routines page shows a **Move to Google Tasks** button. Tick any that should keep their exact-time alert, and the rest come off your calendar.
+
 ### 🔁 Routines & Responsibilities
 - Daily (morning, day or evening), weekly, monthly, quarterly, semi-annual and yearly.
 - Color-coded by category, with **streaks 🔥** and a 30-day completion rate.

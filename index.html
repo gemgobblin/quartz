@@ -4380,6 +4380,7 @@ async function syncTasks(){
     }
     /* 3. tasks whose Quartz item was deleted */
     for (const [k, t] of have) { const [col, id] = k.split(':'), r = rawRec(col, id); if (!r || r.del) await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'DELETE'}); }
+    if (typeof syncRoutineTasks === 'function' && await syncRoutineTasks(lid, tasks)) changed = true;
     TSTATE = {ok:true, err:'', at:now()}; if (tSet().tasksErr) setMeta('settings', {tasksErr:''});
     if (changed) render(); else if (route().v === 'settings') paintTasksCard();
   } catch (e) {
@@ -4434,6 +4435,7 @@ function tasksCard(){
     <div class="sub">For things with a day but no set time. They land in a “Quartz” list in Google Tasks and show on that day in Google Calendar, without blocking time. Install the Google Tasks app on your phone and allow notifications to get pinged. Checking one off in Google checks it off here too.</div>
     <label class="inline" style="margin:8px 0"><input type="checkbox" data-change="tasksOnT" ${tOn() ? 'checked' : ''} style="width:auto"> Send reminders to Google Tasks</label>
     <label class="inline" style="margin:0 0 8px"><input type="checkbox" data-change="tasksAutoT" ${tAuto() ? 'checked' : ''} style="width:auto"> Automatically remind me of follow-up dates (Waiting For, To Discuss, Tickler)</label>
+    <div class="small muted" style="margin:0 0 8px">Routines set to “📌 Google Tasks” get a checkbox on each day they’re due, about a week ahead.</div>
     ${status}<div class="btns"><button class="btn s" data-a="tasksSyncNow">Sync now</button></div>
     <div class="small muted">Tap 🔔 on any next action or list item to pick a day. Google only lets apps set the day, not a time — use a calendar event when the time matters.</div></div>`;
 }
@@ -4444,6 +4446,78 @@ Object.assign(C, {
   tasksOnT: el => { setMeta('settings', {tasksOn:el.checked}); paintTasksCard(); if (el.checked) syncTasks(); },
   tasksAutoT: el => { setMeta('settings', {tasksAuto:el.checked}); render(); schedulePush(); },
 });
+
+/* ======================= ROUTINES → GOOGLE TASKS (default; exact-time ones stay on the calendar) ======================= */
+const rMode = r => r.rmode || (r.gid ? 'cal' : 'task');
+const RT_RX = /\[quartz:rt:([\w-]+):([\w-]+)\]/;
+const RT_WIN = 7;
+const lsJ = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+/* upcoming occurrences inside the window: [{d, occ}] */
+function rtOccs(r){ const out = [], seen = new Set();
+  const win = r.freq === 'daily' ? 3 : RT_WIN; for (let i = 0; i < win; i++) { const d = addDays(new Date(), i);
+    if (!(dueOn(r, d) || anytime(r, d))) continue; const occ = occKey(r, d); if (seen.has(occ)) continue; seen.add(occ); out.push({d:ymd(d), occ}); }
+  return out; }
+async function syncRoutineTasks(lid, tasks){
+  const seen = lsJ('cc-rt-seen', {}), made = lsJ('cc-rt-made', {}); let changed = false;
+  const have = new Map();
+  for (const t of tasks) { const m = (t.notes || '').match(RT_RX); if (!m) continue; const k = m[1] + ':' + m[2];
+    if (have.has(k)) { await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'DELETE'}); continue; } have.set(k, t); }
+  /* pull: ticked (or un-ticked) in Google */
+  for (const [k, t] of have) { const [rid, occ] = k.split(':'), r = get('routines', rid); if (!r || r.del) continue;
+    if (t.updated > (seen[t.id] || '')) { const ck = `r|${rid}|${occ}`, done = t.status === 'completed';
+      if (seen[t.id] || done) { if (isOn(ck) !== done) { setCheck(ck, done); changed = true; } }
+      seen[t.id] = t.updated; } }
+  /* push */
+  const want = new Set();
+  if (tOn()) for (const r of live('routines')) { if (r.paused || rMode(r) !== 'task') continue;
+    for (const {d, occ} of rtOccs(r)) { const k = r.id + ':' + occ, t = have.get(k), done = isOn(`r|${r.id}|${occ}`), title = '↻ ' + r.text; want.add(k);
+      if (!t) { if (made[k] || done) continue; /* deleted in Google, or already done → leave it */
+        const n = await gfetch(`${TAPI}/lists/${lid}/tasks`, {method:'POST', body:JSON.stringify({title, due:tDue(d), notes:`Routine · ${schedText(r)}\nTick it here or in Quartz.\n[quartz:rt:${r.id}:${occ}]`})});
+        made[k] = 1; seen[n.id] = n.updated; continue; }
+      const st = done ? 'completed' : 'needsAction';
+      if (t.status !== st || t.title !== title) { const n = await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'PATCH', body:JSON.stringify({title, status:st, ...(done ? {} : {completed:null})})}); seen[n.id] = n.updated; } } }
+  /* clean up: routine deleted, paused, switched to calendar/off → remove its open tasks */
+  for (const [k, t] of have) { if (want.has(k)) continue; const [rid] = k.split(':'), r = rawRec('routines', rid);
+    const gone = !r || r.del || r.paused || rMode(r) !== 'task' || !tOn();
+    if (gone && t.status !== 'completed') { await gfetch(`${TAPI}/lists/${lid}/tasks/${t.id}`, {method:'DELETE'}); delete seen[t.id]; } }
+  /* forget bookkeeping for old occurrences */
+  const cut = ymd(addDays(new Date(), -40));
+  for (const t of tasks) if ((t.due || '9') < cut) delete seen[t.id];
+  localStorage.setItem('cc-rt-seen', JSON.stringify(seen)); localStorage.setItem('cc-rt-made', JSON.stringify(made));
+  return changed;
+}
+
+/* ---------- routine form: pick where the reminder goes ---------- */
+const RM_OPTS = [['task', '📌 Google Tasks — a checkbox on the day, no time slot'], ['cal', '⏰ Exact-time alert — calendar event at the reminder time'], ['none', 'No reminder — just track it in Quartz']];
+const _routineFormT = routineForm;
+routineForm = function(r, p){ const cur = r.id ? rMode(r) : 'task';
+  return _routineFormT(r, p).replace(/<label class="inline small" style="margin-top:12px"><input type="checkbox" id="[^"]*r-g"[^]*?<\/label>/,
+    `<label class="f" style="margin-top:12px">Reminder</label><select id="${p}r-rm">${RM_OPTS.map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${l}</option>`).join('')}</select>`); };
+const _readRoutineFormT = readRoutineForm;
+readRoutineForm = function(p){ const o = _readRoutineFormT(p), el = document.getElementById(p + 'r-rm'); if (el) { o.rmode = el.value; o.wantPhone = el.value === 'cal'; } return o; };
+const _saveRoutineFromFormT = saveRoutineFromForm;
+saveRoutineFromForm = async function(p, ex){ const r = await _saveRoutineFromFormT(p, ex); if (r && gWanted) setTimeout(syncTasks, 300); return r; };
+const _routineRowT = routineRow;
+routineRow = function(r, compact){ const h = _routineRowT(r, compact); if (compact) return h; const m = rMode(r);
+  return h.replace(' · 📲 on phone', '').replace(/(<div class="meta">)/, `$1${m === 'task' ? '<span class="tag rem">📌 Tasks</span> ' : m === 'cal' && r.gid ? '<span class="tag">⏰ Calendar</span> ' : ''}`); };
+
+/* ---------- one-tap clean-up: move calendar routines to Google Tasks ---------- */
+const calRoutines = () => live('routines').filter(r => r.gid && !r.rmode);
+function moveRoutinesSheet(){ const l = live('routines').filter(r => rMode(r) === 'cal');
+  sheet(`<h2>🧹 Clear routines off your calendar</h2><div class="sub" style="margin-bottom:10px">These will move to Google Tasks — a checkbox on the days they’re due instead of a time slot. Tick any that need an alarm at an exact time to keep them on the calendar.</div>
+    ${l.map(r => `<label class="row" style="cursor:pointer"><input type="checkbox" class="mv-keep" data-id="${r.id}" style="width:auto"><div class="t">${esc(r.text)}<div class="meta">${schedText(r)}</div></div><span class="small muted">⏰ keep</span></label>`).join('')}
+    <div class="btns"><button class="btn p" data-a="mvGo">Move to Google Tasks</button><button class="btn ghost" data-a="closeSheet">Not now</button></div>`); }
+Object.assign(A, {
+  mvRoutines: () => moveRoutinesSheet(),
+  mvGo: async () => { const keep = new Set($$('.mv-keep:checked').map(x => x.dataset.id)), l = live('routines').filter(r => rMode(r) === 'cal'); closeSheet();
+    await withGoogle(async () => { for (const r of l) { if (keep.has(r.id)) { upd('routines', r.id, {rmode:'cal'}); continue; } await unpushRoutine(r); upd('routines', r.id, {gid:null, rmode:'task'}); } await syncTasks(); });
+    toast(`📌 ${plural(l.length - keep.size, 'routine')} moved to Google Tasks`); render(); },
+});
+Object.assign(UNDO_NAMES, {mvGo:'Move routines to Tasks'});
+const _vRoutinesRT = V.routines;
+V.routines = tab => { const h = _vRoutinesRT(tab), n = calRoutines().length; if (!n || tab === 'bills') return h; const i = h.indexOf('<div class="seg">'); if (i < 0) return h;
+  return h.slice(0, i) + `<div class="banner q-empty">📆 ${plural(n, 'routine')} ${n > 1 ? 'are' : 'is'} taking up time slots on your calendar. <button class="btn s p" data-a="mvRoutines">Move to Google Tasks</button></div>` + h.slice(i); };
+A.syncRoutines = async () => { await withGoogle(async () => { for (const r of live('routines')) { if (rMode(r) === 'cal') await pushRoutine(get('routines', r.id)); } await syncTasks(); }, '✓ Routine reminders are up to date'); render(); };
 
 /* ---------------- boot ---------------- */
 if (meta('settings').clientId) loadGis().catch(() => {});
